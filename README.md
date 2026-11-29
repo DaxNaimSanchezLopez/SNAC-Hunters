@@ -16,11 +16,11 @@ SNAC Hunters es el prototipo digital del mecánico de combate del juego de mesa 
 ```
 snac-hunters/
 ├── apps/
-│   ├── api/        # AWS Lambdas + API Gateway REST + Cognito authorizer
+│   ├── api/        # Lambda + API Gateway REST
 │   └── web/        # React + Vite SPA (Tailwind, Zustand, Framer Motion)
 ├── config/         # JSON de configuración del juego + schemas Zod
 ├── docs/           # Decisiones de diseño consolidadas
-├── infra/          # Infraestructura AWS CDK (TypeScript, us-east-1)
+├── infra/          # Infraestructura AWS CDK (TypeScript, us-east-2)
 └── packages/
     └── engine/     # Reglas del juego — TypeScript puro, sin UI ni I/O
 ```
@@ -76,21 +76,25 @@ pnpm --filter @snac-hunters/api dev
 pnpm --filter @snac-hunters/web dev
 ```
 
-Sin variables de entorno, el juego usa modo invitado contra la API local. Para apuntar a AWS, copia
-`apps/web/.env.example` a `apps/web/.env.local` y llena los valores que imprime `cdk deploy`.
+Sin variables de entorno de identidad, el juego guarda las partidas en este dispositivo. Para usar
+el backend desplegado, sigue la [guía del frontend con AWS dev](docs/aws-dev-frontend.md).
 
 ## Infraestructura AWS
 
 ```bash
-pnpm --filter @snac-hunters/infra synth                 # genera CloudFormation (no requiere cuenta)
-pnpm --filter @snac-hunters/web build                   # el deploy sube apps/web/dist a S3
-pnpm --filter @snac-hunters/infra run deploy -c stage=dev  # requiere credenciales AWS (ojo: "run", deploy es comando de pnpm)
+pnpm aws:synth
+pnpm aws:diff --method template
+pnpm aws:deploy -c auth=false -c hosting=false
 ```
+
+El despliegue de dev requiere el perfil `snac-hunters`, la región `us-east-2` y autorización de
+escritura en el proyecto `008093100791`. CDK escribe `infra/cdk-outputs.json` y, si termina
+correctamente, el script genera `apps/web/.env.awsdev.local`.
 
 | Recurso | Servicio AWS |
 |---------|--------------|
-| SPA React | S3 privado + CloudFront (OAC) |
-| API REST | API Gateway + Cognito User Pool authorizer |
+| SPA React | Firebase Hosting para las vistas previas |
+| API REST | API Gateway, stage `dev`, identidad anónima mediante `X-Player-Id` |
 | Lógica / validación | Lambda Node.js 22 (ejecuta el mismo `packages/engine`) |
 | Partidas y analítica | DynamoDB (single-table, on-demand) |
 
@@ -115,8 +119,8 @@ pnpm deploy:firebase   # build con --mode firebase + firebase deploy --only host
 |----------------------|-----------------------------------------------------------------------------|
 | `packages/engine`    | Reglas del juego en TypeScript puro. Sin React, sin AWS, sin I/O de Node.  |
 | `apps/web`           | Interfaz de usuario: React + Vite + Tailwind + Zustand + Framer Motion.    |
-| `apps/api`           | Backend serverless: AWS Lambdas + API Gateway + Cognito.                   |
-| `infra`              | Infraestructura como código: AWS CDK TypeScript, región `us-east-1`.       |
+| `apps/api`           | Backend serverless: Lambda + API Gateway REST.                            |
+| `infra`              | Infraestructura como código: AWS CDK TypeScript, región `us-east-2`.       |
 | `config`             | Valores de configuración del juego (JSON) validados con Zod.               |
 
 ---

@@ -11,7 +11,7 @@
     "deploy:firebase": "pnpm --filter @snac-hunters/web exec vite build --mode firebase && firebase deploy --only hosting",
     "aws:synth": "pnpm --filter @snac-hunters/infra exec cdk synth SnacHunters-dev",
     "aws:diff": "pnpm --filter @snac-hunters/infra exec cdk diff SnacHunters-dev",
-    "aws:deploy": "pnpm --filter @snac-hunters/infra exec cdk deploy SnacHunters-dev --outputs-file cdk-outputs.json --require-approval never && node infra/scripts/web-env.mjs",
+    "aws:deploy": "node infra/scripts/deploy-dev.mjs",
     "web:awsdev": "pnpm --filter @snac-hunters/web exec vite build --mode awsdev && firebase hosting:channel:deploy aws-dev --expires 30d",
     "aws:e2e": "pnpm --filter @snac-hunters/api exec tsx scripts/e2e-aws.ts"
   },

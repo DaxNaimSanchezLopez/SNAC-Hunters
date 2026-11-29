@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { finalScore } from '@snac-hunters/engine';
 import type { GameState } from '@snac-hunters/engine';
+import { remoteMode } from '../game/auth';
 import { gameConfig, gameData } from '../game/config';
 import { useGame } from '../game/store';
 import { useT } from '../game/useT';
@@ -64,6 +65,7 @@ export function Hud({ game, glowHp = false }: { game: GameState; glowHp?: boolea
         </AnimatePresence>
       </header>
       <Threat game={game} />
+      <SyncBanner />
     </div>
   );
 }
@@ -98,6 +100,39 @@ export function Threat({ game }: { game: GameState }) {
         >
           {t('hud.chainAtRisk', { n: pendingChain })}
         </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Modo remoto: si una jugada no llegó al servidor (o la rechazó), se avisa aquí. Nunca se finge
+ * que se guardó: el jugador puede reintentar.
+ */
+function SyncBanner() {
+  const t = useT();
+  const server = useGame((s) => s.server);
+  const retrySync = useGame((s) => s.retrySync);
+  if (!remoteMode || (server.state !== 'offline' && server.state !== 'rejected')) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-2 rounded-2xl border-2 border-black bg-orange-200 px-3 py-1.5 text-xs font-bold text-bark"
+    >
+      <span className="flex items-center gap-1.5">
+        <Icon name="warning" className="h-4 w-4 shrink-0" />
+        {server.state === 'offline'
+          ? t('server.offline')
+          : (server.message ?? t('server.rejected'))}
+      </span>
+      {server.state === 'offline' && (
+        <button
+          type="button"
+          onClick={retrySync}
+          className="min-h-[36px] shrink-0 rounded-lg border-2 border-black bg-white px-2"
+        >
+          {t('server.retry')}
+        </button>
       )}
     </div>
   );

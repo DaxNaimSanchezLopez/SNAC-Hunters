@@ -25,14 +25,17 @@ import type {
   GameSymbol,
 } from '@snac-hunters/engine';
 import { flush, track } from './analytics';
-import { submitGame } from './api';
+import { createRemoteGame, getRemoteGame, listRemoteGames, appendRemoteActions } from './api';
+import type { RemoteGame } from './api';
+import { currentAccount, logOut, remoteMode } from './auth';
+import { mergeOnResume, pushPending } from './sync';
+import type { SyncApi } from './sync';
 import {
   diceTable,
   gameConfig,
   gameData,
   getAbility,
   getMonster,
-  isEnabled,
   playerSetup,
   tutorialSteps,
 } from './config';
@@ -48,6 +51,10 @@ export type Screen = 'home' | 'game' | 'tutorial';
 export interface SavedGame {
   readonly seed: string;
   readonly actions: readonly GameAction[];
+  /** Id de la partida en el servidor (modo remoto); su semilla la eligió el servidor. */
+  readonly remoteId?: string;
+  /** Cuántas acciones ya confirmó el servidor (su versión); las demás están pendientes. */
+  readonly synced?: number;
 }
 
 export interface FinishedGame {
@@ -93,6 +100,12 @@ interface GameStore {
   /** Trofeos del inventario seleccionados: uno para colocarlo, o varios para una habilidad. */
   selectedTrophies: number[];
   server: ServerStatus;
+  /** Cuenta de Cognito con sesión (modo remoto), o null. */
+  account: string | null;
+  /** Ya se revisó si hay sesión. */
+  accountReady: boolean;
+  /** Creando una partida en el servidor. */
+  creating: boolean;
   /** Acciones rechazadas por el engine en esta sesión (para el registro de acciones). */
   rejected: readonly Rejected[];
   /** Partida cuyo equipo inicial ya se mostró (feedback 2026-11-11). */
@@ -128,6 +141,12 @@ interface GameStore {
   goHome(): void;
   resetAll(): void;
   clearToast(): void;
+  /** Revisa la sesión de Cognito y, si hay, recupera la partida del servidor. */
+  refreshAccount(): Promise<void>;
+  /** Cierra la sesión: la partida es de la cuenta, así que se quita de este dispositivo. */
+  signOutAccount(): Promise<void>;
+  /** Reintenta guardar las jugadas pendientes. */
+  retrySync(): void;
 }
 
 const HISTORY_SIZE = 10;
@@ -235,6 +254,9 @@ function trackTransition(before: GameState, after: GameState, action: GameAction
   }
 }
 
+/** La API real, para la sincronización. */
+const SYNC_API: SyncApi = { append: appendRemoteActions, get: getRemoteGame };
+
 export const useGame = create<GameStore>()(
   persist(
     (setState, getState) => {
@@ -251,23 +273,106 @@ export const useGame = create<GameStore>()(
           : t('combat.invalid');
       }
 
-      async function validateOnServer(saved: SavedGame): Promise<void> {
-        if (!isEnabled('serverValidation')) {
-          setState({ server: { state: 'disabled' } });
-          return;
-        }
-        setState({ server: { state: 'pending' } });
+      /** Adopta la partida del servidor (la autoridad): reconstruye el estado con el engine. */
+      function adopt(remote: RemoteGame): void {
+        const saved: SavedGame = {
+          seed: remote.seed,
+          actions: remote.actions,
+          remoteId: remote.gameId,
+          synced: remote.version,
+        };
+        const game = rebuild(saved);
+        setState({ saved: game ? saved : null, game, selected: [], selectedTrophies: [] });
+      }
+
+      let syncing: Promise<void> | null = null;
+
+      /**
+       * Envía al servidor las jugadas pendientes. Si responde con otra historia o rechaza una
+       * jugada, manda el servidor; sin conexión se avisa (nunca se finge que se guardó).
+       */
+      function syncNow(): Promise<void> {
+        if (!remoteMode) return Promise.resolve();
+        syncing ??= (async () => {
+          try {
+            for (;;) {
+              const saved = getState().saved;
+              if (!saved?.remoteId) return;
+              const synced = saved.synced ?? 0;
+              if (synced >= saved.actions.length) return;
+              setState({ server: { state: 'pending' } });
+              const out = await pushPending(SYNC_API, saved.remoteId, synced, saved.actions);
+              const now = getState().saved;
+              // Se cambió de partida mientras tanto
+              if (!now || now.remoteId !== saved.remoteId) return;
+              if (out.kind === 'saved') {
+                setState({
+                  saved: { ...now, synced: out.game.version },
+                  server: { state: 'ok', message: t('server.score', { score: out.game.score }) },
+                });
+                continue;
+              }
+              if (out.kind === 'reset') {
+                adopt(out.game);
+                const message = t(
+                  out.reason === 'rejected' ? 'server.rejectedText' : 'server.conflictText',
+                );
+                setState({ server: { state: 'rejected', message } });
+                toast(message);
+                return;
+              }
+              const wasOffline = getState().server.state === 'offline';
+              setState({
+                saved: { ...now, synced: out.version },
+                server: { state: 'offline', message: out.message },
+              });
+              if (!wasOffline) toast(t('server.offline'));
+              return;
+            }
+          } finally {
+            syncing = null;
+            void flush();
+          }
+        })();
+        return syncing;
+      }
+
+      /** Recupera la partida en curso de la cuenta (la más reciente sin terminar). */
+      async function loadRemote(): Promise<void> {
         try {
-          const res = await submitGame(saved.seed, saved.actions);
+          const list = await listRemoteGames();
+          const active = list.find((g) => g.phase !== 'over');
+          const local = getState().saved;
+          if (!active) {
+            // La partida local era de otra cuenta, o ya terminó en el servidor
+            if (local?.remoteId) setState({ saved: null, game: null });
+            return;
+          }
+          const remote = await getRemoteGame(active.gameId);
+          const merged = mergeOnResume(remote, local?.remoteId === remote.gameId ? local : null);
+          const saved: SavedGame = {
+            seed: remote.seed,
+            actions: merged.actions,
+            remoteId: remote.gameId,
+            synced: remote.version,
+          };
+          const game = rebuild(saved);
+          if (!game) {
+            adopt(remote);
+            return;
+          }
           setState({
-            server: res.valid
-              ? { state: 'ok', message: t('server.score', { score: res.score ?? 0 }) }
-              : { state: 'rejected', message: res.error ?? '' },
+            saved,
+            game,
+            server: { state: 'ok', message: t('server.score', { score: remote.score }) },
           });
-        } catch {
-          setState({ server: { state: 'offline' } });
+          if (merged.fromLocal) void syncNow();
+        } catch (e) {
+          setState({
+            server: { state: 'offline', message: e instanceof Error ? e.message : String(e) },
+          });
+          toast(t('server.offline'));
         }
-        void flush();
       }
 
       function recordFinished(game: GameState): void {
@@ -311,7 +416,7 @@ export const useGame = create<GameStore>()(
           toast(errorText(e));
           return;
         }
-        const nextSaved = { ...saved, actions: [...saved.actions, action] };
+        const nextSaved: SavedGame = { ...saved, actions: [...saved.actions, action] };
         setState({ game: next, saved: nextSaved, selected: [], selectedTrophies: [] });
         // Las lecciones de "hazlo tú" se cumplen al hacer la acción que piden
         if (lesson && completesLesson(lesson, action)) {
@@ -324,8 +429,13 @@ export const useGame = create<GameStore>()(
         if (action.type === 'return') toast(t('town.welcomeBack'));
         // Termina al pedirlo o al derrotar al jefe
         const over = next.phase === 'over' && game.phase !== 'over';
-        if (action.type === 'return' || over) void validateOnServer(nextSaved);
-        if (over) recordFinished(next);
+        // Regla de oro 2: cada jugada va al servidor, que la valida con el mismo engine
+        if (remoteMode) void syncNow();
+        else if (action.type === 'return' || over) setState({ server: { state: 'disabled' } });
+        if (over) {
+          recordFinished(next);
+          void flush();
+        }
       }
 
       function tutorialDispatch(action: CombatAction): void {
@@ -398,6 +508,9 @@ export const useGame = create<GameStore>()(
         selected: [],
         selectedTrophies: [],
         server: { state: 'idle' },
+        account: null,
+        accountReady: false,
+        creating: false,
         rejected: [],
         startSeen: null,
         toast: null,
@@ -409,27 +522,52 @@ export const useGame = create<GameStore>()(
         },
 
         newGame(guided) {
+          const { game, account, creating } = getState();
+          // Modo remoto: la partida es de la cuenta, así que hace falta iniciar sesión
+          if (remoteMode && !account) {
+            toast(t('account.required'));
+            return;
+          }
+          if (creating) return;
           // "Menú principal" deja la partida abierta: empezar otra la termina y guarda su
-          // puntuación (su mejor run); solo a mitad de un combate se descarta
-          const { game } = getState();
+          // puntuación; solo a mitad de un combate se descarta
           if (game && canFinish(game)) act({ type: 'finish' });
-          const seed = newSeed();
           // La primera partida siempre es guiada: V0 enseña el juego de mesa
           const guideOn = guided ?? getState().history.length === 0;
-          setState({
-            guideOn,
-            guideSeen: [],
-            guideUi: {},
-            saved: { seed, actions: [] },
-            game: newGame(gameData, seed),
-            screen: 'game',
-            server: { state: 'idle' },
-            selected: [],
-            selectedTrophies: [],
-            rejected: [],
-          });
-          void track('game_start', { guided: guideOn });
-          if (guideOn) void track('tutorial_start', { mode: 'guided' });
+          const begin = (seed: string, remote?: RemoteGame) => {
+            setState({
+              guideOn,
+              guideSeen: [],
+              guideUi: {},
+              saved: remote
+                ? { seed, actions: [], remoteId: remote.gameId, synced: remote.version }
+                : { seed, actions: [] },
+              game: newGame(gameData, seed),
+              screen: 'game',
+              server: remote ? { state: 'ok', message: t('server.created') } : { state: 'idle' },
+              selected: [],
+              selectedTrophies: [],
+              rejected: [],
+            });
+            void track('game_start', { guided: guideOn });
+            if (guideOn) void track('tutorial_start', { mode: 'guided' });
+          };
+          if (!remoteMode) {
+            begin(newSeed());
+            return;
+          }
+          // La semilla la elige el servidor; antes se guarda lo pendiente de la partida anterior
+          setState({ creating: true });
+          void syncNow()
+            .then(() => createRemoteGame())
+            .then((remote) => begin(remote.seed, remote))
+            .catch((e: unknown) => {
+              setState({
+                server: { state: 'offline', message: e instanceof Error ? e.message : String(e) },
+              });
+              toast(t('server.createFailed'));
+            })
+            .finally(() => setState({ creating: false }));
         },
 
         dismissLesson(id) {
@@ -624,6 +762,28 @@ export const useGame = create<GameStore>()(
         clearToast() {
           setState({ toast: null });
         },
+
+        async refreshAccount() {
+          const account = await currentAccount();
+          setState({ account, accountReady: true });
+          if (account && remoteMode) await loadRemote();
+        },
+
+        async signOutAccount() {
+          await syncNow();
+          await logOut();
+          setState({
+            account: null,
+            saved: null,
+            game: null,
+            screen: 'home',
+            server: { state: 'idle' },
+          });
+        },
+
+        retrySync() {
+          void syncNow();
+        },
       };
     },
     {
@@ -665,6 +825,8 @@ export const useGame = create<GameStore>()(
       onRehydrateStorage: () => () => {
         useGame.setState({ hydrated: true });
         void track('session_start');
+        // Modo remoto: la partida del servidor manda sobre la copia de este dispositivo
+        void useGame.getState().refreshAccount();
       },
     },
   ),

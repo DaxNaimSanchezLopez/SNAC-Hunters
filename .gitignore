@@ -10,3 +10,6 @@ coverage
 
 # Caché del CLI de Firebase
 .firebase/
+
+# Salidas de cdk deploy (se regeneran)
+infra/cdk-outputs.json

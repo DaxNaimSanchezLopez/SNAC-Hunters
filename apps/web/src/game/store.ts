@@ -293,48 +293,62 @@ export const useGame = create<GameStore>()(
        */
       function syncNow(): Promise<void> {
         if (!remoteMode) return Promise.resolve();
-        syncing ??= (async () => {
-          try {
-            for (;;) {
-              const saved = getState().saved;
-              if (!saved?.remoteId) return;
-              const synced = saved.synced ?? 0;
-              if (synced >= saved.actions.length) return;
-              setState({ server: { state: 'pending' } });
-              const out = await pushPending(SYNC_API, saved.remoteId, synced, saved.actions);
-              const now = getState().saved;
-              // Se cambió de partida mientras tanto
-              if (!now || now.remoteId !== saved.remoteId) return;
-              if (out.kind === 'saved') {
-                setState({
-                  saved: { ...now, synced: out.game.version },
-                  server: { state: 'ok', message: t('server.score', { score: out.game.score }) },
-                });
-                continue;
-              }
-              if (out.kind === 'reset') {
-                adopt(out.game);
-                const message = t(
-                  out.reason === 'rejected' ? 'server.rejectedText' : 'server.conflictText',
-                );
-                setState({ server: { state: 'rejected', message } });
-                toast(message);
-                return;
-              }
-              const wasOffline = getState().server.state === 'offline';
-              setState({
-                saved: { ...now, synced: out.version },
-                server: { state: 'offline', message: out.message },
-              });
-              if (!wasOffline) toast(t('server.offline'));
-              return;
-            }
-          } finally {
-            syncing = null;
-            void flush();
+        if (syncing) return syncing;
+        // El candado se libera en .finally(), que siempre corre después de esta asignación. Con un
+        // try/finally dentro del async, una corrida sin pendientes terminaba de forma síncrona,
+        // liberaba el candado antes de asignarlo y lo dejaba ocupado para siempre.
+        syncing = pushAll().finally(() => {
+          syncing = null;
+          void flush();
+          // Una jugada que llegó justo al terminar la corrida no debe esperar a la siguiente
+          const { saved, server } = getState();
+          if (
+            server.state === 'ok' &&
+            saved?.remoteId &&
+            (saved.synced ?? 0) < saved.actions.length
+          ) {
+            void syncNow();
           }
-        })();
+        });
         return syncing;
+      }
+
+      /** Envía en orden lo pendiente de la partida actual hasta quedar al día o fallar. */
+      async function pushAll(): Promise<void> {
+        for (;;) {
+          const saved = getState().saved;
+          if (!saved?.remoteId) return;
+          const synced = saved.synced ?? 0;
+          if (synced >= saved.actions.length) return;
+          setState({ server: { state: 'pending' } });
+          const out = await pushPending(SYNC_API, saved.remoteId, synced, saved.actions);
+          const now = getState().saved;
+          // Se cambió de partida mientras tanto
+          if (!now || now.remoteId !== saved.remoteId) return;
+          if (out.kind === 'saved') {
+            setState({
+              saved: { ...now, synced: out.game.version },
+              server: { state: 'ok', message: t('server.score', { score: out.game.score }) },
+            });
+            continue;
+          }
+          if (out.kind === 'reset') {
+            adopt(out.game);
+            const message = t(
+              out.reason === 'rejected' ? 'server.rejectedText' : 'server.conflictText',
+            );
+            setState({ server: { state: 'rejected', message } });
+            toast(message);
+            return;
+          }
+          const wasOffline = getState().server.state === 'offline';
+          setState({
+            saved: { ...now, synced: out.version },
+            server: { state: 'offline', message: out.message },
+          });
+          if (!wasOffline) toast(t('server.offline'));
+          return;
+        }
       }
 
       /** Recupera la partida en curso de la cuenta (la más reciente sin terminar). */

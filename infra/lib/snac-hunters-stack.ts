@@ -8,6 +8,11 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { CfnOutput, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
+import * as budgets from 'aws-cdk-lib/aws-budgets';
+import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
+import * as cwActions from 'aws-cdk-lib/aws-cloudwatch-actions';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as subscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import type { StackProps } from 'aws-cdk-lib';
 import * as apigw from 'aws-cdk-lib/aws-apigateway';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
@@ -35,6 +40,12 @@ export interface SnacHuntersStackProps extends StackProps {
    * UUID aleatorio (X-Player-Id) que valida la Lambda.
    */
   readonly auth: boolean;
+  /** Build de la web que se sube a S3 (relativo a la raíz del repo). Si no existe, no se sube nada. */
+  readonly webDir: string;
+  /** Correo que recibe las alarmas y el aviso de presupuesto (opcional). */
+  readonly alarmEmail?: string;
+  /** Presupuesto mensual en USD; avisa al 80 % real y al 100 % pronosticado (requiere alarmEmail). */
+  readonly monthlyBudgetUsd: number;
 }
 
 export class SnacHuntersStack extends Stack {
@@ -147,7 +158,13 @@ export class SnacHuntersStack extends Stack {
     const events = api.root.addResource('events');
     events.addMethod('POST', integration, authed);
     const stats = api.root.addResource('stats');
-    stats.addMethod('GET', integration, authed);
+    // En prod las estadísticas leen toda la tabla (Scan): solo las consulta el equipo con
+    // credenciales de AWS (petición firmada con SigV4), nunca un navegador cualquiera
+    stats.addMethod(
+      'GET',
+      integration,
+      isProd ? { authorizationType: apigw.AuthorizationType.IAM } : authed,
+    );
     [health, games, game, actions, events, stats].forEach(preflight);
 
     // Los errores que genera API Gateway (p. ej. 401 del authorizer) no pasan por la Lambda; sin
@@ -176,12 +193,82 @@ export class SnacHuntersStack extends Stack {
     new CfnOutput(this, 'TableName', { value: table.tableName });
     new CfnOutput(this, 'ApiLogGroup', { value: apiFn.logGroup.logGroupName });
 
+    // --- Monitoreo: alarmas de CloudWatch y presupuesto mensual ---
+    const alerts = new sns.Topic(this, 'Alerts', { displayName: `SNAC Hunters ${props.stage}` });
+    if (props.alarmEmail) {
+      alerts.addSubscription(new subscriptions.EmailSubscription(props.alarmEmail));
+    }
+    const notify = new cwActions.SnsAction(alerts);
+    const fiveMin = Duration.minutes(5);
+    const alarms: [string, cloudwatch.IMetric, number, string][] = [
+      [
+        'LambdaErrors',
+        apiFn.metricErrors({ period: fiveMin, statistic: 'Sum' }),
+        5,
+        'La Lambda de la API lanzó 5 o más excepciones en 5 minutos.',
+      ],
+      [
+        'LambdaThrottles',
+        apiFn.metricThrottles({ period: fiveMin, statistic: 'Sum' }),
+        1,
+        'Lambda rechazó invocaciones por falta de concurrencia.',
+      ],
+      [
+        'Api5xx',
+        api.metricServerError({ period: fiveMin, statistic: 'Sum' }),
+        5,
+        'La API respondió 5 o más errores 5xx en 5 minutos.',
+      ],
+      [
+        'ApiLatencyP90',
+        api.metricLatency({ period: fiveMin, statistic: 'p90' }),
+        3000,
+        'El 10 % más lento de las peticiones tarda 3 s o más.',
+      ],
+    ];
+    for (const [id, metric, threshold, description] of alarms) {
+      new cloudwatch.Alarm(this, id, {
+        metric,
+        threshold,
+        evaluationPeriods: 1,
+        comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+        alarmDescription: description,
+      }).addAlarmAction(notify);
+    }
+    new CfnOutput(this, 'AlertsTopic', { value: alerts.topicArn });
+
+    if (props.alarmEmail) {
+      const subscribers = [{ subscriptionType: 'EMAIL', address: props.alarmEmail }];
+      const notification = (notificationType: string, threshold: number) => ({
+        notification: {
+          notificationType,
+          comparisonOperator: 'GREATER_THAN',
+          threshold,
+          thresholdType: 'PERCENTAGE',
+        },
+        subscribers,
+      });
+      new budgets.CfnBudget(this, 'MonthlyBudget', {
+        budget: {
+          budgetName: `snac-hunters-${props.stage}-mensual`,
+          budgetType: 'COST',
+          timeUnit: 'MONTHLY',
+          budgetLimit: { amount: props.monthlyBudgetUsd, unit: 'USD' },
+        },
+        notificationsWithSubscribers: [notification('ACTUAL', 80), notification('FORECASTED', 100)],
+      });
+    }
+
     if (!props.hosting) return;
 
     // --- Hosting (opcional): S3 privado + CloudFront (OAC) ---
     const siteBucket = new s3.Bucket(this, 'SiteBucket', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
+      // En prod se conservan las versiones anteriores de la web 30 días, para poder volver atrás
+      versioned: isProd,
+      lifecycleRules: isProd ? [{ noncurrentVersionExpiration: Duration.days(30) }] : undefined,
       removalPolicy,
       autoDeleteObjects: !isProd,
     });
@@ -189,7 +276,11 @@ export class SnacHuntersStack extends Stack {
       defaultBehavior: {
         origin: origins.S3BucketOrigin.withOriginAccessControl(siteBucket),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        // HSTS, nosniff, X-Frame-Options y Referrer-Policy en todas las respuestas
+        responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.SECURITY_HEADERS,
       },
+      // Norteamérica y Europa: la clase más barata, suficiente para el público del juego
+      priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
       defaultRootObject: 'index.html',
       // SPA: cualquier ruta desconocida sirve index.html
       errorResponses: [
@@ -197,13 +288,34 @@ export class SnacHuntersStack extends Stack {
       ],
     });
 
-    const webDist = path.join(ROOT, 'apps/web/dist');
-    if (existsSync(webDist)) {
-      new s3deploy.BucketDeployment(this, 'DeployWeb', {
-        sources: [s3deploy.Source.asset(webDist)],
+    // La web llama a la API desde su propio dominio de CloudFront: ese origen debe pasar CORS
+    apiFn.addEnvironment(
+      'ALLOWED_ORIGINS',
+      [props.allowedOrigins, `https://${distribution.distributionDomainName}`]
+        .filter(Boolean)
+        .join(','),
+    );
+
+    const webDist = path.join(ROOT, props.webDir);
+    if (existsSync(path.join(webDist, 'index.html'))) {
+      // Archivos estáticos (JS, CSS, imágenes y fuentes): caché de un día. Sin prune, para que una
+      // pestaña abierta con la versión anterior siga encontrando sus archivos con hash.
+      const assets = new s3deploy.BucketDeployment(this, 'DeployWeb', {
+        sources: [s3deploy.Source.asset(webDist, { exclude: ['index.html'] })],
         destinationBucket: siteBucket,
-        distribution,
+        prune: false,
+        cacheControl: [s3deploy.CacheControl.fromString('public, max-age=86400')],
       });
+      // index.html al final y sin caché: cada visita carga la versión recién publicada
+      const index = new s3deploy.BucketDeployment(this, 'DeployIndex', {
+        sources: [s3deploy.Source.asset(webDist, { exclude: ['*', '!index.html'] })],
+        destinationBucket: siteBucket,
+        prune: false,
+        cacheControl: [s3deploy.CacheControl.fromString('no-cache')],
+        distribution,
+        distributionPaths: ['/*'],
+      });
+      index.node.addDependency(assets);
     }
 
     new CfnOutput(this, 'WebUrl', { value: `https://${distribution.distributionDomainName}` });

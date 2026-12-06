@@ -84,7 +84,7 @@ el backend desplegado, sigue la [guía del frontend con AWS dev](docs/aws-dev-fr
 ```bash
 pnpm aws:synth
 pnpm aws:diff --method template
-pnpm aws:deploy -c auth=false -c hosting=false
+pnpm aws:deploy -c auth=false -c hosting=false   # node infra/scripts/deploy.mjs dev
 ```
 
 El despliegue de dev requiere el perfil `snac-hunters`, la región `us-east-2` y autorización de
@@ -97,6 +97,32 @@ correctamente, el script genera `apps/web/.env.awsdev.local`.
 | API REST | API Gateway, stage `dev`, identidad anónima mediante `X-Player-Id` |
 | Lógica / validación | Lambda Node.js 22 (ejecuta el mismo `packages/engine`) |
 | Partidas y analítica | DynamoDB (single-table, on-demand) |
+
+## Producción en AWS
+
+Producción vive completa en AWS: la web en S3 + CloudFront y la API en API Gateway + Lambda +
+DynamoDB, todo en el stack `SnacHunters-prod` (región `us-east-2`).
+
+```bash
+# Con el perfil de la cuenta del proyecto y la sesión iniciada (aws login)
+pnpm aws:deploy:prod                                   # API + web
+pnpm aws:deploy:prod -c alarmEmail=correo@dominio.com  # además, alarmas y presupuesto por correo
+pnpm aws:smoke:prod                                    # prueba de humo, solo lecturas
+```
+
+- La primera vez el script hace dos pasadas: crea la API, compila la web con su URL
+  (`apps/web/.env.awsprod.local`, generado) y la sube. Después basta una pasada.
+- CDK escribe las salidas en `infra/cdk-outputs.prod.json`: `WebUrl` es la dirección pública del juego.
+- Identidad anónima (`X-Player-Id`), igual que en dev. El panel DEV no aparece en este build.
+- CORS solo acepta el dominio de CloudFront de la propia web.
+- `GET /stats` exige credenciales de AWS (IAM, petición firmada con SigV4): no es pública.
+- Alarmas de CloudWatch: errores y throttling de la Lambda, errores 5xx y latencia p90 de la API.
+  Con `-c alarmEmail=...` llegan por correo (hay que confirmar la suscripción) y se crea un
+  presupuesto mensual (`-c budgetUsd=10` por defecto) que avisa al 80 % del gasto real y al 100 %
+  del pronosticado.
+- La tabla de DynamoDB, el bucket y los logs se conservan aunque se borre el stack (`RETAIN`);
+  la tabla tiene protección contra borrado y recuperación a un punto en el tiempo (35 días).
+- El bucket guarda las versiones anteriores de la web durante 30 días para poder volver atrás.
 
 ## Versión de prueba para el cliente (Firebase Hosting)
 

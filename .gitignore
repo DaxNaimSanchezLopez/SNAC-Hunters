@@ -12,4 +12,4 @@ coverage
 .firebase/
 
 # Salidas de cdk deploy (se regeneran)
-infra/cdk-outputs.json
+infra/cdk-outputs*.json

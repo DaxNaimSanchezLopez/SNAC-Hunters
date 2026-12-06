@@ -8,7 +8,12 @@
     "test": "pnpm -r test",
     "build": "pnpm -r build",
     "format": "prettier --write .",
-    "deploy:firebase": "pnpm --filter @snac-hunters/web exec vite build --mode firebase && firebase deploy --only hosting"
+    "deploy:firebase": "pnpm --filter @snac-hunters/web exec vite build --mode firebase && firebase deploy --only hosting",
+    "aws:synth": "pnpm --filter @snac-hunters/infra exec cdk synth SnacHunters-dev",
+    "aws:diff": "pnpm --filter @snac-hunters/infra exec cdk diff SnacHunters-dev",
+    "aws:deploy": "node infra/scripts/deploy-dev.mjs",
+    "web:awsdev": "pnpm --filter @snac-hunters/web exec vite build --mode awsdev && firebase hosting:channel:deploy aws-dev --expires 30d",
+    "aws:e2e": "pnpm --filter @snac-hunters/api exec tsx scripts/e2e-aws.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.9.0",

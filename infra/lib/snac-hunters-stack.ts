@@ -1,8 +1,8 @@
-// RF-02.5: Infraestructura 100% AWS como código (us-east-1, stages dev/prod).
+// RF-02.5: Infraestructura 100% AWS como código (us-east-2 por la SCP de la cuenta, stages dev/prod).
 //
-//  CloudFront ──> S3 (SPA React)
-//      │
-//  API Gateway REST ──(Cognito authorizer)──> Lambda (Node 22, mismo engine) ──> DynamoDB
+//  Web (Firebase Hosting, o CloudFront + S3 con -c hosting=true)
+//      │  X-Player-Id (UUID del jugador, sin cuentas)  ·  o JWT de Cognito con -c auth=true
+//  API Gateway REST ──(Cognito authorizer opcional)──> Lambda (Node 22, mismo engine) ──> DynamoDB
 //
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as iam from 'aws-cdk-lib/aws-iam';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { NodejsFunction, OutputFormat } from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as logs from 'aws-cdk-lib/aws-logs';
@@ -25,6 +26,15 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 export interface SnacHuntersStackProps extends StackProps {
   readonly stage: 'dev' | 'prod';
+  /** Orígenes del navegador permitidos por CORS (exactos o con "*"), separados por comas. */
+  readonly allowedOrigins: string;
+  /** Publicar también la web en S3 + CloudFront (por ahora la sirve Firebase). */
+  readonly hosting: boolean;
+  /**
+   * Cuentas con Cognito. Apagado: no se crea el User Pool y cada navegador se identifica con un
+   * UUID aleatorio (X-Player-Id) que valida la Lambda.
+   */
+  readonly auth: boolean;
 }
 
 export class SnacHuntersStack extends Stack {
@@ -38,22 +48,30 @@ export class SnacHuntersStack extends Stack {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: isProd },
-      removalPolicy,
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+      deletionProtection: true,
+      removalPolicy: RemovalPolicy.RETAIN,
     });
 
-    // --- Auth: Cognito User Pool ---
-    const userPool = new cognito.UserPool(this, 'Players', {
-      selfSignUpEnabled: true,
-      signInAliases: { email: true },
-      autoVerify: { email: true },
-      passwordPolicy: { minLength: 8, requireSymbols: false },
-      removalPolicy,
-    });
-    const userPoolClient = userPool.addClient('WebClient', {
-      authFlows: { userSrp: true },
-      generateSecret: false,
-    });
+    // --- Auth (opcional): Cognito User Pool ---
+    let userPool: cognito.UserPool | undefined;
+    let userPoolClient: cognito.UserPoolClient | undefined;
+    if (props.auth) {
+      userPool = new cognito.UserPool(this, 'Players', {
+        selfSignUpEnabled: true,
+        signInAliases: { email: true },
+        autoVerify: { email: true },
+        passwordPolicy: { minLength: 8, requireSymbols: false },
+        removalPolicy,
+      });
+      // Cliente público del navegador: sin secreto, inicio de sesión SRP desde la propia web (sin
+      // Hosted UI, así que no hay URLs de callback ni de cierre de sesión)
+      userPoolClient = userPool.addClient('WebClient', {
+        authFlows: { userSrp: true },
+        generateSecret: false,
+        preventUserExistenceErrors: true,
+      });
+    }
 
     // --- Cómputo: Lambda con el mismo engine que el cliente ---
     const apiFn = new NodejsFunction(this, 'ApiFunction', {
@@ -64,7 +82,12 @@ export class SnacHuntersStack extends Stack {
       runtime: lambda.Runtime.NODEJS_22_X,
       memorySize: 256,
       timeout: Duration.seconds(10),
-      environment: { TABLE_NAME: table.tableName, STAGE: props.stage },
+      environment: {
+        TABLE_NAME: table.tableName,
+        STAGE: props.stage,
+        ALLOWED_ORIGINS: props.allowedOrigins,
+        AUTH_MODE: props.auth ? 'cognito' : 'anonymous',
+      },
       logGroup: new logs.LogGroup(this, 'ApiLogs', {
         retention: logs.RetentionDays.ONE_MONTH,
         removalPolicy,
@@ -77,33 +100,63 @@ export class SnacHuntersStack extends Stack {
         banner: "import{createRequire}from'module';const require=createRequire(import.meta.url);",
       },
     });
-    table.grantReadWriteData(apiFn);
+    // Permisos mínimos: solo las operaciones que usa el adaptador (dynamo-store.ts) y solo esta tabla
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: [
+          'dynamodb:GetItem',
+          'dynamodb:PutItem',
+          'dynamodb:Query',
+          'dynamodb:BatchWriteItem',
+          'dynamodb:Scan',
+        ],
+        resources: [table.tableArn],
+      }),
+    );
 
-    // --- API Gateway REST + Cognito authorizer ---
+    // --- API Gateway REST (+ Cognito authorizer si hay cuentas) ---
     const api = new apigw.RestApi(this, 'Api', {
       restApiName: `snac-hunters-${props.stage}`,
+      // No tocar la configuración de API Gateway de toda la cuenta (rol de CloudWatch)
+      cloudWatchRole: false,
       deployOptions: { stageName: props.stage, throttlingRateLimit: 20, throttlingBurstLimit: 40 },
-      defaultCorsPreflightOptions: {
-        allowOrigins: apigw.Cors.ALL_ORIGINS,
-        allowHeaders: ['Content-Type', 'Authorization'],
-      },
-    });
-    const authorizer = new apigw.CognitoUserPoolsAuthorizer(this, 'Authorizer', {
-      cognitoUserPools: [userPool],
     });
     const integration = new apigw.LambdaIntegration(apiFn);
-    const authed = { authorizer, authorizationType: apigw.AuthorizationType.COGNITO };
+    // Sin cuentas, la Lambda rechaza (401) toda ruta privada que no traiga un X-Player-Id válido
+    const authed: apigw.MethodOptions = userPool
+      ? {
+          authorizer: new apigw.CognitoUserPoolsAuthorizer(this, 'Authorizer', {
+            cognitoUserPools: [userPool],
+          }),
+          authorizationType: apigw.AuthorizationType.COGNITO,
+        }
+      : {};
 
-    api.root.addResource('health').addMethod('GET', integration);
-    api.root.addResource('games').addMethod('POST', integration, authed);
-    api.root.addResource('events').addMethod('POST', integration, authed);
-    api.root.addResource('stats').addMethod('GET', integration, authed);
+    // El preflight (OPTIONS) lo responde la Lambda sin autenticación: así CORS usa la misma lista
+    // de orígenes (con patrones para los canales de vista previa de Firebase)
+    const preflight = (resource: apigw.IResource) => resource.addMethod('OPTIONS', integration);
+    const health = api.root.addResource('health');
+    health.addMethod('GET', integration);
+    const games = api.root.addResource('games');
+    games.addMethod('GET', integration, authed);
+    games.addMethod('POST', integration, authed);
+    const game = games.addResource('{gameId}');
+    game.addMethod('GET', integration, authed);
+    const actions = game.addResource('actions');
+    actions.addMethod('POST', integration, authed);
+    const events = api.root.addResource('events');
+    events.addMethod('POST', integration, authed);
+    const stats = api.root.addResource('stats');
+    stats.addMethod('GET', integration, authed);
+    [health, games, game, actions, events, stats].forEach(preflight);
 
-    // Los errores que genera API Gateway (p. ej. 401 del authorizer) no pasan por la Lambda;
-    // sin estos encabezados el navegador los reporta como error de CORS en lugar de 401.
+    // Los errores que genera API Gateway (p. ej. 401 del authorizer) no pasan por la Lambda; sin
+    // estos encabezados el navegador los reporta como error de CORS en lugar de 401. Solo
+    // devuelven el origen que pidió (no exponen datos: son respuestas de error).
     const corsHeaders = {
-      'Access-Control-Allow-Origin': "'*'",
-      'Access-Control-Allow-Headers': "'Content-Type,Authorization'",
+      'Access-Control-Allow-Origin': 'method.request.header.Origin',
+      'Access-Control-Allow-Headers': "'Content-Type,Authorization,X-Player-Id'",
+      Vary: "'Origin'",
     };
     api.addGatewayResponse('Default4xx', {
       type: apigw.ResponseType.DEFAULT_4XX,
@@ -114,7 +167,18 @@ export class SnacHuntersStack extends Stack {
       responseHeaders: corsHeaders,
     });
 
-    // --- Hosting: S3 privado + CloudFront (OAC) ---
+    new CfnOutput(this, 'Region', { value: this.region });
+    new CfnOutput(this, 'ApiUrl', { value: api.url });
+    if (userPool && userPoolClient) {
+      new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
+      new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
+    }
+    new CfnOutput(this, 'TableName', { value: table.tableName });
+    new CfnOutput(this, 'ApiLogGroup', { value: apiFn.logGroup.logGroupName });
+
+    if (!props.hosting) return;
+
+    // --- Hosting (opcional): S3 privado + CloudFront (OAC) ---
     const siteBucket = new s3.Bucket(this, 'SiteBucket', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true,
@@ -142,9 +206,6 @@ export class SnacHuntersStack extends Stack {
       });
     }
 
-    new CfnOutput(this, 'ApiUrl', { value: api.url });
     new CfnOutput(this, 'WebUrl', { value: `https://${distribution.distributionDomainName}` });
-    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
-    new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
   }
 }

@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { allEvents, summarize } from '../game/analytics';
 import type { LocalSummary } from '../game/analytics';
 import { fetchServerStats } from '../game/api';
-import { authEnabled } from '../game/auth';
+import { anonymousMode, authEnabled } from '../game/auth';
 import { API_URL, gameConfig, isEnabled } from '../game/config';
 import { faceName } from '../game/i18n';
 import { useT } from '../game/useT';
@@ -97,7 +97,14 @@ export function DevPanel() {
             </pre>
 
             <h3 className="mt-3 font-bold">Configuración</h3>
-            <p>Auth Cognito: {authEnabled ? 'activa' : 'modo invitado (local)'}</p>
+            <p>
+              Identidad:{' '}
+              {authEnabled
+                ? 'cuentas Cognito'
+                : anonymousMode
+                  ? 'sin cuentas (ID anónimo del navegador)'
+                  : 'modo local'}
+            </p>
             <pre className="overflow-auto rounded bg-gray-100 p-2 text-xs">
               {JSON.stringify(gameConfig.features, null, 2)}
             </pre>

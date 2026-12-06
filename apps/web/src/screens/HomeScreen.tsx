@@ -1,6 +1,8 @@
 import { motion } from 'framer-motion';
 import { finalScore } from '@snac-hunters/engine';
+import { AccountPanel } from '../components/AccountPanel';
 import { Button } from '../components/Button';
+import { authEnabled, remoteMode } from '../game/auth';
 import { gameData, isEnabled } from '../game/config';
 import type { Lang } from '../game/i18n';
 import { canFinish, useGame } from '../game/store';
@@ -43,7 +45,11 @@ export function HomeScreen() {
     continueGame,
     startTutorial,
     resetAll,
+    account,
+    creating,
   } = useGame();
+  // Modo remoto (AWS): sin sesión no se puede jugar, la partida es de la cuenta
+  const locked = remoteMode && !account;
   const playing = game !== null && game.phase !== 'over';
   // Fuera de un combate, empezar otra partida la termina y guarda su puntuación (su mejor run)
   const finishable = game !== null && canFinish(game);
@@ -88,6 +94,8 @@ export function HomeScreen() {
         </ol>
       </section>
 
+      {authEnabled && <AccountPanel />}
+
       <div className="mt-auto grid gap-3">
         {playing && (
           <Button onClick={continueGame}>
@@ -100,6 +108,7 @@ export function HomeScreen() {
         )}
         <Button
           variant={playing || !tutorialDone ? 'secondary' : 'primary'}
+          disabled={locked || creating}
           onClick={() => newGame()}
         >
           {t('home.new')}
@@ -113,6 +122,7 @@ export function HomeScreen() {
           <>
             <Button
               variant={tutorialDone || playing ? 'secondary' : 'primary'}
+              disabled={locked || creating}
               onClick={() => newGame(true)}
             >
               {tutorialDone ? t('home.tutorialAgain') : t('home.tutorial')}

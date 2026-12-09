@@ -1,7 +1,9 @@
-import { motion } from 'framer-motion';
+import { useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { finalScore } from '@snac-hunters/engine';
 import { AccountPanel } from '../components/AccountPanel';
 import { Button } from '../components/Button';
+import { CreditsModal } from '../components/CreditsModal';
 import { authEnabled, remoteMode } from '../game/auth';
 import { gameData, isEnabled } from '../game/config';
 import type { Lang } from '../game/i18n';
@@ -48,6 +50,7 @@ export function HomeScreen() {
     account,
     creating,
   } = useGame();
+  const [credits, setCredits] = useState(false);
   // Modo remoto (AWS): sin sesión no se puede jugar, la partida es de la cuenta
   const locked = remoteMode && !account;
   const playing = game !== null && game.phase !== 'over';
@@ -144,7 +147,17 @@ export function HomeScreen() {
         >
           {t('home.reset')}
         </button>
+        <button
+          type="button"
+          onClick={() => setCredits(true)}
+          className="min-h-[48px] text-sm text-white/70 underline"
+        >
+          {t('home.credits')}
+        </button>
       </div>
+      <AnimatePresence>
+        {credits && <CreditsModal onClose={() => setCredits(false)} />}
+      </AnimatePresence>
     </div>
   );
 }

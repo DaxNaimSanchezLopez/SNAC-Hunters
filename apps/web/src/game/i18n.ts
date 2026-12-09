@@ -36,6 +36,10 @@ const es = {
   'home.emptyScore': 'Sin puntuación',
   'home.snacs': '{n} SNACs',
   'home.reset': 'Borrar todo el progreso',
+  'home.credits': 'Créditos',
+  'credits.title': 'Créditos',
+  'credits.devs': 'Desarrollo del videojuego',
+  'credits.close': 'Cerrar',
 
   'hud.run': 'Exped.',
   'hud.best': 'Mejor',
@@ -431,6 +435,10 @@ const en: Record<MessageKey, string> = {
   'home.emptyScore': 'No score yet',
   'home.snacs': '{n} SNACs',
   'home.reset': 'Erase all progress',
+  'home.credits': 'Credits',
+  'credits.title': 'Credits',
+  'credits.devs': 'Video game development',
+  'credits.close': 'Close',
 
   'hud.run': 'Run',
   'hud.best': 'Best',

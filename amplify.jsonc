@@ -1,0 +1,13 @@
+{
+  "name": "snac-hunters-standby",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "install": "pnpm install --frozen-lockfile",
+    "build": "test -n \"$VITE_API_URL\" && pnpm --filter @snac-hunters/web exec vite build --mode awsprod",
+    "output_directory": "apps/web/dist"
+  },
+  "spa_fallback": "/index.html"
+}

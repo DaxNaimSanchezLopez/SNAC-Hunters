@@ -1,0 +1,99 @@
+SNAC HUNTERS · Equipo 13 · Guía de activación del respaldo
+Versión base de main · 18221627436c56bf697ab4d6fbb85c9606610213
+
+Cuenta del cliente   020076478830
+Región               us-east-2 (Ohio)
+Aplicación Gen 3     snac-hunters-standby
+Consola              https://us-east-2.console.aws.amazon.com/amplifygen3/apps/snac-hunters-standby/overview?region=us-east-2
+Stack del cliente    SnacHunters-prod
+API del cliente      https://hcp6bxyo05.execute-api.us-east-2.amazonaws.com/prod/
+
+Estado de entrega
+En Amplify, los entornos preview y production quedan sin URL hasta publicar
+la web. En CloudFormation, abrir SnacHunters-prod en la cuenta del cliente
+y revisar la etiqueta stage=standby y la pestaña Recursos. CDK administra
+API Gateway, Lambda y DynamoDB. La Lambda reproduce las acciones de cada
+partida y calcula el puntaje. El botón «Add data and auth» de Amplify crea
+otro backend. No se necesita para activar esta versión.
+
+La API está aprovisionada con el acceso público deshabilitado. La tabla
+del cliente está vacía. Las partidas requieren una migración aparte.
+El ID anónimo del jugador depende del navegador y del dominio. Los recursos
+aprovisionados pueden generar cargos aunque el acceso público esté cerrado.
+
+Decisión antes de publicar
+Amplify Gen 3 genera enlaces públicos incluso para preview. Si se requiere
+privacidad, configurar un proveedor OIDC en Settings > Access control y
+proteger preview antes de publicar. La URL de cada despliegue puede seguir
+disponible aunque se cambie la versión activa. El control de acceso de la web
+no protege directamente la URL de la API. Acordar la activación con Alex.
+
+Preparación en una computadora nueva
+Abrir una terminal Bash en la raíz del repositorio o del paquete descomprimido.
+Se requieren AWS CLI v2 con amplifygen3 (probado con 2.43.7), Node 24 para
+las herramientas recientes, Node 20 y pnpm 10 para el monorepo. Usar acceso
+individual con MFA, con permisos de Amplify y despliegue de CDK.
+
+  export AWS_PROFILE=snac-hunters-standby
+  export AWS_REGION=us-east-2 AWS_DEFAULT_REGION=us-east-2 CDK_DEPLOY_REGION=us-east-2
+  aws login --profile snac-hunters-standby --region us-east-2
+  aws sts get-caller-identity --query Account --output text
+
+Continuar únicamente si se muestra 020076478830. Verificar la aplicación.
+
+  aws amplifygen3 app get --app snac-hunters-standby
+
+Preparar la web desde el repositorio
+Usar una copia limpia y comprobar que la URL sea la de la API del cliente.
+Vite incorpora esta dirección durante la compilación.
+
+  nvm use
+  pnpm install --frozen-lockfile
+  VITE_API_URL=https://hcp6bxyo05.execute-api.us-east-2.amazonaws.com/prod/ VITE_AWS_REGION=us-east-2 VITE_PLAYER_MODE=anonymous VITE_SHOW_DEV=false pnpm --filter @snac-hunters/web exec vite build --mode awsprod
+
+Publicación autorizada
+Para ensayar, usar preview. Para el lanzamiento definitivo, tras la aprobación
+de Alex, cambiar preview por production en el comando de despliegue.
+Si se usa la entrega original, se puede sustituir apps/web/dist por
+../web-standby.zip para publicar la versión compilada de esa entrega.
+
+  nvm use 24
+  aws amplifygen3 deploy --app snac-hunters-standby --env preview --prebuilt apps/web/dist
+
+Copiar el origen HTTPS que indique Amplify, sin ruta ni barra final. En la
+misma terminal, desde SNAC-Hunters, ejecutar los siguientes comandos. Revisar
+la cuenta, el cambio de acceso de API Gateway y la URL permitida en el diff.
+
+  nvm use
+  export PATH="$PWD/apps/api/node_modules/.bin:$PWD/infra/node_modules/.bin:$PATH"
+  read -r -p "Origen HTTPS de Amplify: " WEB_ORIGIN
+  export WEB_ORIGIN
+  pnpm --filter @snac-hunters/infra exec cdk diff SnacHunters-prod --app 'node --import tsx bin/standby.ts' --method template -c "standbyOrigin=$WEB_ORIGIN"
+  pnpm --filter @snac-hunters/infra exec cdk deploy SnacHunters-prod --app 'node --import tsx bin/standby.ts' --outputs-file cdk-outputs.prod.json -c "standbyOrigin=$WEB_ORIGIN"
+
+Comprobación
+Añadir la URL de la web a las salidas locales para incluir las pruebas del
+frontend y de CORS. El script conserva la etiqueta original de CloudFront.
+
+  node -e 'const fs=require("node:fs"), f="infra/cdk-outputs.prod.json", data=JSON.parse(fs.readFileSync(f)); data["SnacHunters-prod"].WebUrl=process.env.WEB_ORIGIN; fs.writeFileSync(f,JSON.stringify(data,null,2))'
+  pnpm aws:smoke:prod
+
+Revisar todas las líneas y confirmar «Todo OK». Las pruebas web requieren
+acceso a la página. Si se exige acceso privado, comprobar también la web y
+las rutas en un navegador autorizado. Verificar HSTS y caché porque Gen 3
+gestiona los encabezados de sitios estáticos de forma distinta. Probar
+además la recuperación de una partida de ensayo antes del cambio definitivo.
+
+Volver a cerrar la API
+Desde la misma cuenta y carpeta, omitir standbyOrigin y comprobar el 403.
+
+  pnpm --filter @snac-hunters/infra exec cdk deploy SnacHunters-prod --app 'node --import tsx bin/standby.ts' --outputs-file cdk-outputs.prod.json
+  curl -i https://hcp6bxyo05.execute-api.us-east-2.amazonaws.com/prod/health
+
+Este paso cierra la API. Para mantener privada la web, conservar el control
+de acceso de Amplify sobre cada entorno publicado. Los comandos generales
+aws:deploy:prod del repositorio activan otra arquitectura de hosting.
+
+Referencias
+https://docs.aws.amazon.com/amplify/latest/userguide/deploy-with-ai-agents.md
+https://docs.aws.amazon.com/amplify/latest/userguide/migrate-app.html

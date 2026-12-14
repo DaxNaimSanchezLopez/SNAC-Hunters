@@ -100,8 +100,28 @@ correctamente, el script genera `apps/web/.env.awsdev.local`.
 
 ## Producción en AWS
 
-Producción vive completa en AWS: la web en S3 + CloudFront y la API en API Gateway + Lambda +
-DynamoDB, todo en el stack `SnacHunters-prod` (región `us-east-2`).
+### Juego publicado
+
+La [web pública](https://prod.d2ghjeih73rwev.amplifyapp.com/) se publica manualmente en
+Amplify Hosting, rama de hosting `prod`. El backend corre en API Gateway, Lambda y DynamoDB.
+CDK lo administra en el stack de CloudFormation `SnacHunters-prod` de la cuenta principal
+en `us-east-2`, con `-c stage=prod -c hosting=false` y
+`-c allowedOrigins=https://prod.d2ghjeih73rwev.amplifyapp.com`.
+
+### Respaldo en la cuenta del cliente
+
+La aplicación `snac-hunters-standby` de Amplify Gen 3 queda preparada para publicar la web
+cuando el cliente lo solicite. Mientras siga sin publicar, la consola de Amplify no mostrará
+un dominio ni un despliegue de producción. El backend se consulta en CloudFormation, en el
+stack `SnacHunters-prod` de la **cuenta del cliente**. Tiene su propia tabla de partidas.
+
+La [guía de activación](ACTIVACION.txt) explica cómo verificar la cuenta, compilar la web,
+habilitar la API y probar el juego. El respaldo no sincroniza datos de la cuenta principal.
+
+### Opción de despliegue con S3 y CloudFront
+
+Los comandos siguientes crean o actualizan la web en S3 y CloudFront junto con el backend
+en el mismo stack. No los uses para actualizar la web de Amplify ni para activar el respaldo.
 
 ```bash
 # Con el perfil de la cuenta del proyecto y la sesión iniciada (aws login)

@@ -16,9 +16,8 @@ jobs:
           node-version: '20'
 
       # RF-04.7: Node 20 como runtime de pnpm
+      # Usa la versión de pnpm declarada en package.json.
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
 
       # RF-04.2: instalar dependencias con lockfile congelado
       - name: Install dependencies
@@ -35,3 +34,10 @@ jobs:
       # RF-04.5: tests en modo run (sin watcher de Vitest)
       - name: Test
         run: pnpm test -- --run
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Compilar el respaldo de Amplify Gen 3
+        run: pnpm standby:build

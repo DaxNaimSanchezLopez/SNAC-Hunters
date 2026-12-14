@@ -5,6 +5,13 @@ Equipo 13 — Full Stack Workshop. Zona cubierta: **Sherbet Forest**.
 
 ---
 
+## Respaldo completo en Amplify Gen 3
+
+La rama `feat/amplify-gen3-fullstack` prepara la web, las rutas del juego y PostgreSQL
+en la aplicación `snac-hunters-standby` de la cuenta del cliente. La
+[guía del respaldo](docs/amplify-gen3.md) explica cómo probarlo en local y qué
+verificar antes de publicarlo. Los comandos de CDK de este README corresponden a V1.
+
 ## Descripción
 
 SNAC Hunters es el prototipo digital del mecánico de combate del juego de mesa original. El jugador lanza dados y los asigna a los slots de los monstruos de Sherbet Forest para derrotarlos, estudiarlos o huir de ellos. Toda la lógica del juego reside en `packages/engine` — un paquete TypeScript puro, sin I/O, reutilizable tanto en el cliente como en el servidor.
@@ -17,6 +24,7 @@ SNAC Hunters es el prototipo digital del mecánico de combate del juego de mesa 
 snac-hunters/
 ├── apps/
 │   ├── api/        # Lambda + API Gateway REST
+│   ├── standby/    # Adaptador de Next.js, rutas y persistencia de Amplify Gen 3
 │   └── web/        # React + Vite SPA (Tailwind, Zustand, Framer Motion)
 ├── config/         # JSON de configuración del juego + schemas Zod
 ├── docs/           # Decisiones de diseño consolidadas

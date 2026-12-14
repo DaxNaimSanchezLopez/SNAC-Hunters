@@ -17,7 +17,11 @@
     "aws:synth:prod": "pnpm --filter @snac-hunters/infra exec cdk synth SnacHunters-prod -c stage=prod",
     "aws:diff:prod": "pnpm --filter @snac-hunters/infra exec cdk diff SnacHunters-prod -c stage=prod",
     "aws:deploy:prod": "node infra/scripts/deploy.mjs prod",
-    "aws:smoke:prod": "node infra/scripts/smoke.mjs prod"
+    "aws:smoke:prod": "node infra/scripts/smoke.mjs prod",
+    "standby:web": "node apps/standby/build-web.mjs",
+    "dev": "pnpm standby:web && pnpm --filter @snac-hunters/standby dev",
+    "standby:smoke": "node apps/standby/smoke-local.mjs",
+    "standby:build": "pnpm standby:web && pnpm --filter @snac-hunters/standby build:amplify"
   },
   "devDependencies": {
     "@eslint/js": "^9.9.0",
@@ -26,5 +30,6 @@
     "prettier": "^3.3.3",
     "eslint": "^9.9.0",
     "typescript": "^5.5.4"
-  }
+  },
+  "packageManager": "pnpm@10.0.0"
 }

@@ -13,3 +13,12 @@ coverage
 
 # Salidas de cdk deploy (se regeneran)
 infra/cdk-outputs*.json
+
+# Artefactos y configuración local de Amplify Gen 3 y Next.js
+.secrets/
+/amplify.local.json
+.amplify/
+.next/
+/apps/standby/public/
+/apps/standby/next-env.d.ts
+/apps/standby/AGENTS.md

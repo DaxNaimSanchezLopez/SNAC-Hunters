@@ -1,0 +1,12 @@
+.git/
+**/node_modules/
+**/dist*/
+**/.env*
+**/.secrets/
+**/.amplify/
+**/.next/
+**/cdk.out*/
+**/cdk-outputs*.json
+**/amplify.local.json
+**/coverage/
+apps/standby/public/

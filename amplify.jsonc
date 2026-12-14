@@ -1,0 +1,20 @@
+{
+  "name": "snac-hunters-standby",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "install": "npx --yes pnpm@10.0.0 install --frozen-lockfile",
+    "build": "npx --yes pnpm@10.0.0 standby:build",
+    "output_directory": "apps/standby/.amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "SNAC Hunters",
+      "emailAndPassword": {
+        "enabled": false
+      }
+    }
+  }
+}
